@@ -10,10 +10,13 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 SCENARIOS_DIR = PROJECT_ROOT / "data" / "scenarios"
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
@@ -177,6 +180,7 @@ class NetworkFlowMainWindow(QMainWindow):
         ])
         self.table_metrics.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table_metrics.verticalHeader().setVisible(False)
+        self.table_metrics.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table_metrics.setFixedHeight(65)
         metrics_layout.addWidget(self.table_metrics)
 
@@ -352,6 +356,11 @@ class NetworkFlowMainWindow(QMainWindow):
         self.btn_run.setEnabled(True)
         self.btn_run.setText("Chạy tối ưu")
         QMessageBox.critical(self, "Lỗi thực thi", f"Thuật toán gặp sự cố:\n{error_msg}")
+
+    def closeEvent(self, event):
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.wait()
+        super().closeEvent(event)
 
 
 def main():
