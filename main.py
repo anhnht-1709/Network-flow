@@ -14,7 +14,7 @@ from core.graph import Graph
 from core.dummy_solver import RandomSolver
 
 
-def main():
+def run_cli_demo():
     print("=" * 65)
     print("  ĐỒ ÁN TRÍ TUỆ NHÂN TẠO - NHÓM 8")
     print("  ĐỀ TÀI: ỨNG DỤNG GA VÀ WOA CHO BÀI TOÁN NETWORK FLOW")
@@ -66,7 +66,14 @@ def main():
     print("Xem tài liệu giao diện chi tiết tại: docs/INTERFACE_SPEC.md")
     print("=" * 65)
 
-from gui.app import main
+def main():
+    """Mặc định khởi chạy giao diện PySide6; truyền --cli để chạy kiểm thử nhanh trên terminal."""
+    if "--cli" in sys.argv:
+        run_cli_demo()
+        return
+    from gui.app import main as run_gui
+    run_gui()
+
 
 if __name__ == "__main__":
     main()
