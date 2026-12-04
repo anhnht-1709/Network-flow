@@ -66,6 +66,7 @@ def main():
     print("Xem tài liệu giao diện chi tiết tại: docs/INTERFACE_SPEC.md")
     print("=" * 65)
 
+from gui.app import main
 
 if __name__ == "__main__":
     main()
