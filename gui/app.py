@@ -1,29 +1,38 @@
 """
 gui/app.py
 Giao diện người dùng đồ họa dạng Form bằng PySide6 cho bài toán Network Flow.
-Phụ trách: Thành viên 4 (TV4)
-Deadline khung form: 05/12 | Giao diện hoàn chỉnh: 11/12
+Phụ trách: Thành viên 4 (TV4) - Hoàn thiện đầy đủ mốc 11/12.
 """
 
 from __future__ import annotations
 import sys
 from pathlib import Path
 
+# Đảm bảo chạy trực tiếp `python gui/app.py` vẫn nhận diện được gói `core`
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SCENARIOS_DIR = PROJECT_ROOT / "data" / "scenarios"
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import numpy as np
+import networkx as nx
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSlider,
     QSpinBox,
     QTabWidget,
     QTableWidget,
@@ -31,14 +40,12 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QVBoxLayout,
     QWidget,
-    QHeaderView,
 )
 
 from core.graph import Graph
 from core.dummy_solver import RandomSolver
 from core.solver_base import DEFAULT_POP_SIZE, Result
 
-# Khi TV2 và TV5 đẩy core/ga.py và core/woa.py lên repo, hệ thống sẽ tự nhận diện:
 try:
     from core.ga import GASolver
 except ImportError:
@@ -49,35 +56,62 @@ try:
 except ImportError:
     WOASolver = None
 
+try:
+    from core.fitness import cut_proof
+except ImportError:
+    cut_proof = None
 
-class SolverWorker(QThread):
-    """Luồng nền chạy thuật toán tối ưu để giao diện không bị treo (Not Responding)."""
-    finished = Signal(object)
+SCENARIOS_DIR = PROJECT_ROOT / "data" / "scenarios"
+
+
+class MplCanvas(FigureCanvas):
+    """Canvas nhúng biểu đồ Matplotlib vào PySide6."""
+
+    def __init__(self, width: float = 6.5, height: float = 4.5, dpi: int = 100):
+        self.fig = Figure(figsize=(width, height), dpi=dpi)
+        self.ax = self.fig.add_subplot(111)
+        super().__init__(self.fig)
+
+
+class MultiSolverWorker(QThread):
+    """Luồng chạy nền thực thi một hoặc nhiều solver để không treo giao diện."""
+
+    finished = Signal(list)
     error = Signal(str)
 
-    def __init__(self, solver, max_iter: int, max_evals: int | None):
+    def __init__(self, solvers: list, max_iter: int, max_evals: int | None):
         super().__init__()
-        self.solver = solver
+        self.solvers = solvers
         self.max_iter = max_iter
         self.max_evals = max_evals
 
     def run(self):
         try:
-            result = self.solver.run(max_iter=self.max_iter, max_evals=self.max_evals)
-            self.finished.emit(result)
+            results = []
+            for solver in self.solvers:
+                if self.isInterruptionRequested():
+                    return
+                res = solver.run(max_iter=self.max_iter, max_evals=self.max_evals)
+                results.append(res)
+            if not self.isInterruptionRequested():
+                self.finished.emit(results)
         except Exception as exc:
-            self.error.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.error.emit(str(exc))
 
 
 class NetworkFlowMainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Network Flow Optimization (GA & WOA) - Nhóm 8")
-        self.resize(1080, 680)
+        self.resize(1240, 770)
 
         self.current_graph: Graph | None = None
+        self.graph_layout_pos: dict | None = None
         self.scenario_files: dict[str, Path] = {}
-        self.worker: SolverWorker | None = None
+        self.last_results: list[Result] = []
+        self.active_replay_result: Result | None = None
+        self.worker: MultiSolverWorker | None = None
 
         self._setup_ui()
         self._load_scenarios_from_folder()
@@ -89,7 +123,7 @@ class NetworkFlowMainWindow(QMainWindow):
 
         # ==================== CỘT TRÁI: FORM CẤU HÌNH ====================
         left_widget = QWidget()
-        left_widget.setFixedWidth(370)
+        left_widget.setFixedWidth(365)
         left_layout = QVBoxLayout(left_widget)
         left_layout.setContentsMargins(0, 0, 0, 0)
 
@@ -107,7 +141,9 @@ class NetworkFlowMainWindow(QMainWindow):
 
         self.lbl_graph_info = QLabel("Chưa nạp đồ thị.")
         self.lbl_graph_info.setWordWrap(True)
-        self.lbl_graph_info.setStyleSheet("color: #1f4e78; background: #eef4fa; padding: 6px; border-radius: 4px;")
+        self.lbl_graph_info.setStyleSheet(
+            "color: #1f4e78; background: #eef4fa; padding: 6px; border-radius: 4px;"
+        )
         data_layout.addRow(self.lbl_graph_info)
 
         left_layout.addWidget(group_data)
@@ -121,8 +157,13 @@ class NetworkFlowMainWindow(QMainWindow):
         algo_layout.addRow("Dạng bài toán:", self.combo_mode)
 
         self.combo_algo = QComboBox()
-        self.combo_algo.addItems(["RandomSearch (Dummy)", "GA", "WOA"])
-        algo_layout.addRow("Thuật toán:", self.combo_algo)
+        self.combo_algo.addItems([
+            "So sánh song song (GA vs WOA)",
+            "GA",
+            "WOA",
+            "RandomSearch (Dummy)",
+        ])
+        algo_layout.addRow("Chế độ chạy:", self.combo_algo)
 
         self.spin_pop_size = QSpinBox()
         self.spin_pop_size.setRange(5, 500)
@@ -157,48 +198,87 @@ class NetworkFlowMainWindow(QMainWindow):
         self.btn_run.clicked.connect(self._on_run_clicked)
         left_layout.addWidget(self.btn_run)
 
+        # Chú giải màu sắc đồ thị
+        group_legend = QGroupBox("Chú giải trực quan mạng luồng")
+        legend_layout = QVBoxLayout(group_legend)
+        lbl_legend = QLabel(
+            "• <b>Nét liền đỏ đậm:</b> Cạnh bão hòa (flow = capacity)<br>"
+            "• <b>Nét liền xanh dương:</b> Cạnh đang có luồng (0 &lt; flow &lt; capacity)<br>"
+            "• <b>Nét đứt xám nhạt:</b> Cạnh đóng / không dùng (flow = 0)<br>"
+            "• <b>Nhãn cạnh:</b> luồng / sức chứa (chi phí)"
+        )
+        lbl_legend.setWordWrap(True)
+        legend_layout.addWidget(lbl_legend)
+        left_layout.addWidget(group_legend)
+
         left_layout.addStretch()
 
         # ==================== CỘT PHẢI: KẾT QUẢ & TRỰC QUAN ====================
         right_layout = QVBoxLayout()
 
-        # Bảng số liệu kết quả
-        group_metrics = QGroupBox("3. Kết quả tối ưu")
+        # Bảng số liệu kết quả (đã khóa chỉnh sửa trực tiếp trên ô)
+        group_metrics = QGroupBox("3. Bảng so sánh kết quả tối ưu")
         metrics_layout = QVBoxLayout(group_metrics)
 
-        self.table_metrics = QTableWidget(1, 6)
+        self.table_metrics = QTableWidget(1, 7)
         self.table_metrics.setHorizontalHeaderLabels([
+            "Thuật toán",
             "Trạng thái (Feasible)",
-            "Tổng luồng (Total Flow)",
-            "Tổng chi phí (Total Cost)",
+            "Tổng luồng",
+            "Tổng chi phí",
             "Best Fitness",
-            "Số lượt đánh giá",
-            "Thời gian (giây)"
+            "Số đánh giá",
+            "Thời gian (s)",
         ])
         self.table_metrics.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table_metrics.verticalHeader().setVisible(False)
-        self.table_metrics.setFixedHeight(65)
+        self.table_metrics.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table_metrics.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_metrics.setMaximumHeight(95)
         metrics_layout.addWidget(self.table_metrics)
-
-        # Vùng log chi tiết luồng trên từng cạnh
-        self.txt_edge_flows = QTextEdit()
-        self.txt_edge_flows.setReadOnly(True)
-        self.txt_edge_flows.setMaximumHeight(110)
-        self.txt_edge_flows.setPlaceholderText("Chi tiết phân bổ luồng trên các cạnh sẽ hiển thị ở đây...")
-        metrics_layout.addWidget(self.txt_edge_flows)
 
         right_layout.addWidget(group_metrics)
 
-        # Vùng Tab trực quan (Chừa sẵn cho giai đoạn 11/12)
+        # Vùng Tab trực quan
         self.tab_visual = QTabWidget()
-        lbl_graph_placeholder = QLabel("Khu vực vẽ đồ thị luồng NetworkX + Matplotlib\n(Sẽ hoàn thiện ở mốc 11/12)")
-        lbl_graph_placeholder.setAlignment(Qt.AlignCenter)
 
-        lbl_conv_placeholder = QLabel("Khu vực vẽ đường cong hội tụ Fitness theo history_evals\n(Sẽ hoàn thiện ở mốc 11/12)")
-        lbl_conv_placeholder.setAlignment(Qt.AlignCenter)
+        # --- TAB 1: ĐỒ THỊ MẠNG LUỒNG + THANH TUA LẠI (REPLAY SLIDER) ---
+        tab_network = QWidget()
+        net_layout = QVBoxLayout(tab_network)
 
-        self.tab_visual.addTab(lbl_graph_placeholder, "Đồ thị mạng luồng")
-        self.tab_visual.addTab(lbl_conv_placeholder, "Đường cong hội tụ")
+        replay_bar = QHBoxLayout()
+        replay_bar.addWidget(QLabel("<b>Hiển thị mạng của:</b>"))
+        self.combo_view_algo = QComboBox()
+        self.combo_view_algo.currentIndexChanged.connect(self._on_view_algo_changed)
+        replay_bar.addWidget(self.combo_view_algo)
+
+        replay_bar.addSpacing(15)
+        self.lbl_replay_step = QLabel("Vòng lặp: 0 / 0")
+        replay_bar.addWidget(self.lbl_replay_step)
+
+        self.slider_replay = QSlider(Qt.Horizontal)
+        self.slider_replay.setEnabled(False)
+        self.slider_replay.valueChanged.connect(self._on_replay_slider_changed)
+        replay_bar.addWidget(self.slider_replay, stretch=1)
+
+        net_layout.addLayout(replay_bar)
+
+        self.canvas_network = MplCanvas(width=7, height=5)
+        net_layout.addWidget(self.canvas_network, stretch=1)
+        self.tab_visual.addTab(tab_network, "Đồ thị mạng luồng (Tua lại từng vòng)")
+
+        # --- TAB 2: ĐƯỜNG CONG HỘI TỤ ---
+        tab_conv = QWidget()
+        conv_layout = QVBoxLayout(tab_conv)
+        self.canvas_conv = MplCanvas(width=7, height=5)
+        conv_layout.addWidget(self.canvas_conv)
+        self.tab_visual.addTab(tab_conv, "Đường cong hội tụ")
+
+        # --- TAB 3: CHI TIẾT LUỒNG & CHỨNG MINH VÔ NGHIỆM ---
+        self.txt_edge_flows = QTextEdit()
+        self.txt_edge_flows.setReadOnly(True)
+        self.tab_visual.addTab(self.txt_edge_flows, "Chi tiết luồng & Chứng minh vô nghiệm")
+
         right_layout.addWidget(self.tab_visual, stretch=1)
 
         main_layout.addWidget(left_widget)
@@ -213,7 +293,6 @@ class NetworkFlowMainWindow(QMainWindow):
             self.scenario_files[file_path.name] = file_path
             self.combo_scenario.addItem(file_path.name)
 
-        # Tự động nạp kịch bản đầu tiên ngay khi mở app
         if json_files:
             first_name = json_files[0].name
             self.combo_scenario.setCurrentText(first_name)
@@ -232,6 +311,22 @@ class NetworkFlowMainWindow(QMainWindow):
             self.combo_scenario.setCurrentText(path.name)
             self._on_scenario_selected(path.name)
 
+    def _compute_fixed_layout(self, g: Graph) -> dict:
+        """Tính tọa độ cố định các đỉnh để đồ thị không bị xê dịch khi kéo thanh tua lại."""
+        nx_g = nx.DiGraph()
+        for node in g.nodes:
+            nx_g.add_node(node)
+        for edge in g.edges:
+            nx_g.add_edge(edge.u, edge.v)
+
+        pos = nx.spring_layout(nx_g, seed=42, k=1.2)
+        if g.source in pos and g.sink in pos:
+            xs = [coord[0] for coord in pos.values()]
+            min_x, max_x = min(xs), max(xs)
+            pos[g.source] = np.array([min_x - 0.35, 0.0])
+            pos[g.sink] = np.array([max_x + 0.35, 0.0])
+        return pos
+
     def _on_scenario_selected(self, file_name: str):
         path = self.scenario_files.get(file_name)
         if not path:
@@ -239,23 +334,50 @@ class NetworkFlowMainWindow(QMainWindow):
         try:
             g = Graph.from_json(path)
             self.current_graph = g
-            req_str = f"{g.required_flow}" if g.required_flow is not None else "Không yêu cầu (Max Flow)"
+            self.graph_layout_pos = self._compute_fixed_layout(g)
+            self.last_results = []
+            self.active_replay_result = None
+            self.slider_replay.setEnabled(False)
+            self.lbl_replay_step.setText("Vòng lặp: 0 / 0")
+            self.combo_view_algo.clear()
+
+            req_str = f"{g.required_flow}" if g.required_flow is not None else "Không yêu cầu"
             opt_str = f"{g.known_optimum}" if g.known_optimum else "Chưa có"
             self.lbl_graph_info.setText(
                 f"<b>Tên mạng:</b> {g.name}<br>"
-                f"<b>Số đỉnh / cạnh:</b> {g.num_nodes} đỉnh, {g.num_edges} cạnh<br>"
-                f"<b>Nguồn -> Đích:</b> {g.source} → {g.sink}<br>"
+                f"<b>Quy mô:</b> {g.num_nodes} đỉnh, {g.num_edges} cạnh<br>"
+                f"<b>Nguồn → Đích:</b> {g.source} → {g.sink}<br>"
                 f"<b>Luồng yêu cầu:</b> {req_str}<br>"
                 f"<b>Mốc tối ưu:</b> {opt_str}"
             )
+            zero_flows = np.zeros(g.num_edges, dtype=float)
+            self._draw_network_graph(zero_flows, title=f"Cấu trúc mạng ban đầu: {g.name}")
+            self.canvas_conv.ax.clear()
+            self.canvas_conv.draw()
             self.txt_edge_flows.clear()
         except Exception as exc:
             self.current_graph = None
             QMessageBox.warning(self, "Lỗi đọc kịch bản", f"Không thể nạp file {file_name}:\n{exc}")
 
+    def _build_solver_instance(self, algo_label: str, mode: str, params: dict, seed: int):
+        if algo_label == "RandomSearch (Dummy)":
+            return RandomSolver(self.current_graph, mode=mode, params=params, seed=seed)
+        if algo_label == "GA":
+            if GASolver is None:
+                raise RuntimeError("Chưa tìm thấy lớp GASolver trong core/ga.py.")
+            return GASolver(self.current_graph, mode=mode, params=params, seed=seed)
+        if algo_label == "WOA":
+            if WOASolver is None:
+                raise RuntimeError("Chưa tìm thấy lớp WOASolver trong core/woa.py.")
+            return WOASolver(self.current_graph, mode=mode, params=params, seed=seed)
+        raise ValueError(f"Thuật toán không hợp lệ: {algo_label}")
+
     def _on_run_clicked(self):
         if self.current_graph is None:
             QMessageBox.warning(self, "Thiếu dữ liệu", "Vui lòng chọn một kịch bản đồ thị hợp lệ.")
+            return
+
+        if self.worker is not None and self.worker.isRunning():
             return
 
         mode = self.combo_mode.currentText()
@@ -263,99 +385,248 @@ class NetworkFlowMainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Thiếu tham số bài toán",
-                "Kịch bản này không khai báo 'required_flow' nên không thể chạy chế độ min_cost."
+                "Kịch bản này không khai báo 'required_flow' nên không thể chạy chế độ min_cost.",
             )
             return
 
-        algo = self.combo_algo.currentText()
+        choice = self.combo_algo.currentText()
         pop_size = self.spin_pop_size.value()
         max_iter = self.spin_max_iter.value()
         max_evals = self.spin_max_evals.value()
         seed = self.spin_seed.value()
-
-        params = {
-            "pop_size": pop_size,
-            "samples_per_iter": pop_size,  # Dùng cho RandomSolver đồng bộ số lần thử mỗi vòng
-        }
+        params = {"pop_size": pop_size, "samples_per_iter": pop_size}
 
         try:
-            if algo == "RandomSearch (Dummy)":
-                solver = RandomSolver(self.current_graph, mode=mode, params=params, seed=seed)
-            elif algo == "GA":
-                if GASolver is None:
-                    QMessageBox.information(
-                        self, "Chưa có module GA",
-                        "Chưa tìm thấy file core/ga.py (hoặc lớp GASolver) từ TV2.\n"
-                        "Hãy git pull nhánh mới nhất hoặc chạy thử với RandomSearch (Dummy)."
-                    )
-                    return
-                solver = GASolver(self.current_graph, mode=mode, params=params, seed=seed)
-            elif algo == "WOA":
-                if WOASolver is None:
-                    QMessageBox.information(
-                        self, "Chưa có module WOA",
-                        "Chưa tìm thấy file core/woa.py (hoặc lớp WOASolver) từ TV5.\n"
-                        "Hãy git pull nhánh mới nhất hoặc chạy thử với RandomSearch (Dummy)."
-                    )
-                    return
-                solver = WOASolver(self.current_graph, mode=mode, params=params, seed=seed)
+            solvers = []
+            if choice == "So sánh song song (GA vs WOA)":
+                solvers.append(self._build_solver_instance("GA", mode, params, seed))
+                solvers.append(self._build_solver_instance("WOA", mode, params, seed))
             else:
-                return
+                solvers.append(self._build_solver_instance(choice, mode, params, seed))
         except Exception as exc:
-            QMessageBox.critical(self, "Lỗi khởi tạo thuật toán", str(exc))
+            QMessageBox.warning(self, "Không thể khởi tạo thuật toán", str(exc))
             return
 
         self.btn_run.setEnabled(False)
         self.btn_run.setText("Đang chạy tối ưu...")
-        self.txt_edge_flows.setText(f"Đang giải bài toán {mode} bằng {algo} (seed={seed})...")
 
-        self.worker = SolverWorker(solver, max_iter=max_iter, max_evals=max_evals)
-        self.worker.finished.connect(self._on_solver_finished)
+        self.worker = MultiSolverWorker(solvers, max_iter=max_iter, max_evals=max_evals)
+        self.worker.finished.connect(self._on_solvers_finished)
         self.worker.error.connect(self._on_solver_error)
         self.worker.start()
 
-    def _on_solver_finished(self, result: Result):
+    def _on_solvers_finished(self, results: list[Result]):
         self.btn_run.setEnabled(True)
         self.btn_run.setText("Chạy tối ưu")
+        self.last_results = results
 
-        ev = result.best_eval
-        values = [
-            "Hợp lệ (True)" if ev.feasible else f"Không hợp lệ (Vi phạm: {ev.violation:.2f})",
-            f"{ev.total_flow:.4f}",
-            f"{ev.total_cost:.4f}",
-            f"{ev.fitness:.4f}",
-            f"{result.evaluations}",
-            f"{result.elapsed_s:.4f}",
-        ]
-        for col, text in enumerate(values):
-            item = QTableWidgetItem(text)
-            item.setTextAlignment(Qt.AlignCenter)
-            self.table_metrics.setItem(0, col, item)
+        # 1. Cập nhật bảng số liệu kết quả
+        self.table_metrics.setRowCount(len(results))
+        for row, res in enumerate(results):
+            ev = res.best_eval
+            row_vals = [
+                res.algorithm_name,
+                "Hợp lệ (True)" if ev.feasible else f"Vô nghiệm / Vi phạm ({ev.violation:.2f})",
+                f"{ev.total_flow:.4f}",
+                f"{ev.total_cost:.4f}",
+                f"{ev.fitness:.4f}",
+                f"{res.evaluations}",
+                f"{res.elapsed_s:.4f}",
+            ]
+            for col, text in enumerate(row_vals):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignCenter)
+                self.table_metrics.setItem(row, col, item)
 
-        # In danh sách các cạnh có luồng chạy qua (> 0)
-        if self.current_graph is not None:
-            lines = [f"Thuật toán: {result.algorithm_name} | Chế độ: {result.mode}"]
-            active_edges = []
-            for edge, flow in zip(self.current_graph.edges, result.best_flows):
-                if flow > 1e-6:
-                    active_edges.append(
-                        f"  • {edge.u} → {edge.v}: {flow:.2f} / {edge.capacity:.2f} (cost={edge.cost})"
-                    )
-            if active_edges:
-                lines.append("Luồng phân bổ trên các cạnh hoạt động:")
-                lines.extend(active_edges)
+        # 2. Cập nhật bộ chọn thuật toán hiển thị đồ thị & thanh kéo tua lại
+        self.combo_view_algo.blockSignals(True)
+        self.combo_view_algo.clear()
+        for res in results:
+            self.combo_view_algo.addItem(res.algorithm_name)
+        self.combo_view_algo.blockSignals(False)
+        self._on_view_algo_changed(0)
+
+        # 3. Vẽ đường cong hội tụ (trục hoành là history_evals)
+        self._draw_convergence_chart(results)
+
+        # 4. Cập nhật tab chi tiết luồng & chứng minh vô nghiệm cut_proof
+        self._update_details_text(results)
+
+    def _on_view_algo_changed(self, index: int):
+        if index < 0 or index >= len(self.last_results):
+            return
+        res = self.last_results[index]
+        self.active_replay_result = res
+
+        total_steps = len(res.history_flows)
+        if total_steps > 0:
+            self.slider_replay.setEnabled(True)
+            self.slider_replay.setRange(0, total_steps - 1)
+            self.slider_replay.setValue(total_steps - 1)
+            self._on_replay_slider_changed(total_steps - 1)
+        else:
+            self.slider_replay.setEnabled(False)
+            self.lbl_replay_step.setText("Vòng lặp: 0 / 0")
+            self._draw_network_graph(
+                res.best_flows,
+                title=f"{res.algorithm_name} | Fitness: {res.best_eval.fitness:.2f}",
+            )
+
+    def _on_replay_slider_changed(self, step_idx: int):
+        res = self.active_replay_result
+        if res is None or not res.history_flows:
+            return
+        total_steps = len(res.history_flows)
+        flows = res.history_flows[step_idx]
+        fit_val = res.history[step_idx] if step_idx < len(res.history) else res.best_eval.fitness
+        evals_val = res.history_evals[step_idx] if step_idx < len(res.history_evals) else res.evaluations
+
+        self.lbl_replay_step.setText(f"Vòng: {step_idx + 1}/{total_steps} (Evals: {evals_val})")
+        self._draw_network_graph(
+            flows,
+            title=f"{res.algorithm_name} — Vòng {step_idx + 1}/{total_steps} | Best Fitness: {fit_val:.2f}",
+        )
+
+    def _draw_network_graph(self, flows: np.ndarray, title: str = ""):
+        if self.current_graph is None or self.graph_layout_pos is None:
+            return
+        g = self.current_graph
+        pos = self.graph_layout_pos
+        ax = self.canvas_network.ax
+        ax.clear()
+
+        nx_g = nx.DiGraph()
+        for node in g.nodes:
+            nx_g.add_node(node)
+
+        saturated_edges = []
+        active_edges = []
+        closed_edges = []
+        edge_labels = {}
+
+        for edge, f_val in zip(g.edges, flows):
+            pair = (edge.u, edge.v)
+            nx_g.add_edge(edge.u, edge.v)
+            edge_labels[pair] = f"{f_val:.1f}/{edge.capacity:.1f} (c={edge.cost:.0f})"
+
+            if f_val <= 1e-6:
+                closed_edges.append(pair)
+            elif f_val >= edge.capacity - 1e-6:
+                saturated_edges.append(pair)
             else:
-                lines.append("Tất cả các cạnh hiện có luồng bằng 0.")
-            self.txt_edge_flows.setText("\n".join(lines))
+                active_edges.append(pair)
+
+        node_colors = []
+        for n in g.nodes:
+            if n == g.source:
+                node_colors.append("#4caf50")
+            elif n == g.sink:
+                node_colors.append("#ff7043")
+            else:
+                node_colors.append("#90caf9")
+
+        nx.draw_networkx_nodes(
+            nx_g, pos, ax=ax, node_color=node_colors, node_size=650, edgecolors="#1f2937"
+        )
+        nx.draw_networkx_labels(nx_g, pos, ax=ax, font_size=9, font_weight="bold")
+
+        if closed_edges:
+            nx.draw_networkx_edges(
+                nx_g, pos, ax=ax, edgelist=closed_edges,
+                edge_color="#9ca3af", style="dashed", width=1.2, arrows=True, arrowsize=14,
+            )
+        if active_edges:
+            nx.draw_networkx_edges(
+                nx_g, pos, ax=ax, edgelist=active_edges,
+                edge_color="#0284c7", style="solid", width=2.2, arrows=True, arrowsize=16,
+            )
+        if saturated_edges:
+            nx.draw_networkx_edges(
+                nx_g, pos, ax=ax, edgelist=saturated_edges,
+                edge_color="#dc2626", style="solid", width=3.0, arrows=True, arrowsize=18,
+            )
+
+        if g.num_edges <= 30:
+            nx.draw_networkx_edge_labels(
+                nx_g, pos, ax=ax, edge_labels=edge_labels, font_size=7.5, label_pos=0.55
+            )
+
+        ax.set_title(title, fontsize=10, fontweight="bold")
+        ax.axis("off")
+        self.canvas_network.fig.tight_layout()
+        self.canvas_network.draw()
+
+    def _draw_convergence_chart(self, results: list[Result]):
+        ax = self.canvas_conv.ax
+        ax.clear()
+
+        for res in results:
+            x_axis = (
+                res.history_evals
+                if len(res.history_evals) == len(res.history)
+                else list(range(1, len(res.history) + 1))
+            )
+            ax.plot(x_axis, res.history, marker="o", markersize=3, linewidth=2, label=res.algorithm_name)
+
+        ax.set_title(f"Đường cong hội tụ ({self.combo_mode.currentText()})", fontsize=11, fontweight="bold")
+        ax.set_xlabel("Số lượt gọi hàm đánh giá (Evaluations)")
+        ax.set_ylabel("Best Fitness (Càng cao càng tốt)")
+        ax.grid(True, linestyle="--", alpha=0.5)
+        ax.legend()
+        self.canvas_conv.fig.tight_layout()
+        self.canvas_conv.draw()
+
+    def _update_details_text(self, results: list[Result]):
+        if self.current_graph is None:
+            return
+        lines = []
+        for res in results:
+            lines.append(f"================ {res.algorithm_name} ({res.mode}) ================")
+            lines.append(
+                f"Feasible: {res.best_eval.feasible} | Flow: {res.best_eval.total_flow:.4f} | "
+                f"Cost: {res.best_eval.total_cost:.4f} | Fitness: {res.best_eval.fitness:.4f}"
+            )
+            if (
+                not res.best_eval.feasible
+                and res.mode == "min_cost"
+                and cut_proof is not None
+                and self.current_graph.required_flow is not None
+            ):
+                try:
+                    proof = cut_proof(self.current_graph, self.current_graph.required_flow)
+                    lines.append(f"[Chứng minh vô nghiệm - Min Cut Proof]: {proof}")
+                except Exception as exc:
+                    lines.append(f"[Chứng minh vô nghiệm - Min Cut Proof]: Không thể trích xuất ({exc})")
+
+            for edge, f_val in zip(self.current_graph.edges, res.best_flows):
+                if f_val >= edge.capacity - 1e-6 and f_val > 0:
+                    status = "BÃO HÒA"
+                elif f_val <= 1e-6:
+                    status = "ĐÓNG"
+                else:
+                    status = "HOẠT ĐỘNG"
+                lines.append(
+                    f"  • {edge.u} → {edge.v}: {f_val:.2f} / {edge.capacity:.2f} (cost={edge.cost}) [{status}]"
+                )
+            lines.append("")
+
+        self.txt_edge_flows.setText("\n".join(lines))
 
     def _on_solver_error(self, error_msg: str):
         self.btn_run.setEnabled(True)
         self.btn_run.setText("Chạy tối ưu")
         QMessageBox.critical(self, "Lỗi thực thi", f"Thuật toán gặp sự cố:\n{error_msg}")
 
+    def closeEvent(self, event):
+        """Dừng và chờ luồng nền kết thúc an toàn khi người dùng đóng cửa sổ."""
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.requestInterruption()
+            self.worker.quit()
+            self.worker.wait(2000)
+        event.accept()
+
 
 def main():
-    """Điểm khởi chạy ứng dụng GUI."""
     app = QApplication(sys.argv)
     window = NetworkFlowMainWindow()
     window.show()
