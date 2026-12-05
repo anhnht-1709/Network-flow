@@ -1,0 +1,17 @@
+scenario,mode,ga_wins,woa_wins,ties
+greedy_trap,max_flow,0,0,20
+greedy_trap,min_cost,0,0,20
+infeasible,max_flow,0,0,20
+infeasible,min_cost,0,0,20
+s1_small,max_flow,0,0,20
+s1_small,min_cost,0,0,20
+s2_medium,max_flow,0,0,20
+s2_medium,min_cost,6,4,10
+s3_large,max_flow,15,0,5
+s3_large,min_cost,19,1,0
+s4_bottleneck,max_flow,0,0,20
+s4_bottleneck,min_cost,0,0,20
+s5_multi_source_destination,max_flow,0,0,20
+s5_multi_source_destination,min_cost,12,1,7
+s6_traffic,max_flow,0,0,20
+s6_traffic,min_cost,5,0,15
