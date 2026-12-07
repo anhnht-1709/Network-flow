@@ -56,7 +56,7 @@ def run_cli_demo():
 
     print("\n" + "=" * 65)
     if res_mf.best_eval.feasible and res_mc.best_eval.feasible:
-        print("Khung chung hoạt động hoàn hảo! Các thành viên có thể bắt đầu code.")
+        print("Khung chung hoạt động hoàn hảo!")
     else:
         print("CẢNH BÁO: Ít nhất một chế độ chưa đạt nghiệm hợp lệ (feasible=False)!")
         if not res_mf.best_eval.feasible:
