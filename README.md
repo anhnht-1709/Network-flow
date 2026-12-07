@@ -96,13 +96,35 @@ cd Network-flow
   pip install -r requirements.txt
   ```
 
-### 4.3. Chạy kiểm tra bộ khung mẫu
-Sau khi kích hoạt môi trường ảo, chạy thử lệnh:
+### 4.3. Khởi chạy chương trình và kiểm thử
+Sau khi kích hoạt môi trường ảo, bạn có thể chạy:
 ```bash
+# Mở giao diện ứng dụng Form PySide6 (mặc định)
 python main.py
+
+# Hoặc chạy trực tiếp file giao diện
+python gui/app.py
+
+# Chạy kiểm thử nhanh trên terminal (CLI) và bộ test khung chung
+python main.py --cli
 python test_framework.py
 ```
-Nếu màn hình xuất hiện thông báo `TẤT CẢ CÁC BÀI TEST ĐỀU ĐẠT THÀNH CÔNG 100%!`, môi trường của bạn đã sẵn sàng!
+Nếu chạy `python test_framework.py` hiển thị `TẤT CẢ CÁC BÀI TEST ĐỀU ĐẠT THÀNH CÔNG 100%!`, môi trường và bộ khung cốt lõi đã hoạt động ổn định.
+
+### 4.4. Hướng dẫn sử dụng giao diện Form PySide6 (ngắn gọn)
+1. **Chọn dữ liệu mạng (`01 · DỮ LIỆU MẠNG LUỒNG`):** Chọn một kịch bản có sẵn trong `data/scenarios/` (`s1_small.json` – `s6_traffic.json`, `greedy_trap.json`, `infeasible.json`) hoặc bấm **Mở file JSON khác** để nạp đồ thị tự tạo. Tóm tắt số đỉnh, số cạnh, tuyến nguồn → đích, luồng yêu cầu và mốc tối ưu sẽ hiển thị ngay bên dưới.
+2. **Cấu hình bài toán & thuật toán (`02 · Cấu hình bài toán & thuật toán`):**
+   - **Dạng bài toán:** `max_flow` (tối đa hóa tổng luồng) hoặc `min_cost` (tối thiểu hóa tổng chi phí đạt `required_flow`).
+   - **Chế độ chạy:** `So sánh song song (GA vs WOA)` (mặc định), `GA`, `WOA`, hoặc `RandomSearch (Dummy)`.
+   - **Tham số:** `pop_size` (mặc định `30`), `max_iter` (mặc định `100`), `max_evals` (mặc định `3000`), `seed` (mặc định `42`).
+3. **Chạy tối ưu:** Nhấn **Chạy tối ưu**. Các ô cấu hình sẽ tạm khóa trong lúc thuật toán chạy ở luồng nền và tự mở lại khi hoàn tất.
+4. **Đọc kết quả & trực quan hóa:**
+   - **Bảng so sánh kết quả (`03 · Bảng so sánh kết quả tối ưu`):** Hiển thị trạng thái (`Hợp lệ` / `Vô nghiệm`), tổng luồng, tổng chi phí, `Best Fitness`, số lượt đánh giá và thời gian chạy (giây).
+   - **Tab `Đồ thị mạng luồng (Tua lại)`:** Trực quan hóa luồng trên từng cạnh theo quy ước màu (**đỏ đô**: cạnh bão hòa `flow = cap` / đỉnh đích; **xanh slate**: cạnh có luồng / đỉnh nguồn; **nét đứt be**: cạnh đóng `flow = 0`). Chọn thuật toán ở mục **Hiển thị**, sau đó dùng thanh kéo hoặc nút `←`, **Phát / Dừng**, `→` để tua qua các vòng có thay đổi nghiệm.
+   - **Tab `Đường cong hội tụ`:** So sánh đồ thị `Best Fitness` theo trục **Số lượt gọi hàm đánh giá (Evaluations)**.
+   - **Tab `Chi tiết luồng & Chứng minh vô nghiệm`:** Xem bảng lưu lượng chi tiết từng cạnh (hữu ích với mạng lớn `s3_large.json`) và thông tin lát cắt cực tiểu (`cut_proof`) khi chạy `min_cost` trên ca vô nghiệm (`infeasible.json`).
+5. **Xử lý lỗi đầu vào:** Giao diện tự cảnh báo khi nạp file JSON sai định dạng, khi chạy `min_cost` trên kịch bản thiếu `required_flow`, và chặn nhập ngoài biên ở các ô tham số.
+6. **Bản dự phòng offline cho buổi demo:** Bộ ảnh chụp sẵn các kịch bản tiêu biểu (`s1_small`, `s6_traffic`, `s3_large`, `infeasible`) được lưu tại [`docs/demo_backup/`](docs/demo_backup/README.md) để trình chiếu khi demo trực tiếp gặp sự cố.
 
 ---
 
