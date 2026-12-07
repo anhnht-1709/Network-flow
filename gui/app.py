@@ -426,6 +426,16 @@ def build_stylesheet() -> str:
         selection-background-color: {t['ice_blue']};
         selection-color: {t['ink_primary']};
     }}
+    QComboBox QAbstractItemView::item {{
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: none;
+    }}
+    QComboBox QAbstractItemView::item:selected {{
+        background-color: {t['ice_blue']};
+        color: {t['ink_primary']};
+        border: none;
+    }}
 
     QSpinBox::up-button, QSpinBox::down-button {{
         subcontrol-origin: border;
@@ -582,6 +592,36 @@ def build_stylesheet() -> str:
 
 class ChevronComboBox(QComboBox):
     """QComboBox vẽ mũi tên chevron vector sắc nét đồng bộ bảng màu."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._style_popup()
+
+    def _style_popup(self):
+        view = self.view()
+        if view is None:
+            return
+        view.setFrameShape(QFrame.NoFrame)
+        view.viewport().setAutoFillBackground(False)
+        popup = view.window()
+        if popup is not None and popup is not self.window():
+            popup.setObjectName("ComboPopupContainer")
+            popup.setWindowFlags(
+                Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+            )
+            popup.setAttribute(Qt.WA_TranslucentBackground, True)
+            popup.setStyleSheet(
+                "QFrame#ComboPopupContainer { background: transparent; border: none; }"
+            )
+            if isinstance(popup, QFrame):
+                popup.setFrameShape(QFrame.NoFrame)
+                popup.setLineWidth(0)
+            if popup.layout() is not None:
+                popup.layout().setContentsMargins(0, 0, 0, 0)
+
+    def showPopup(self):
+        self._style_popup()
+        super().showPopup()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -777,12 +817,6 @@ class NetworkFlowMainWindow(QMainWindow):
         lbl_data_sec.setObjectName("HeroSectionLabel")
         hero_layout.addWidget(lbl_data_sec)
 
-        self.combo_scenario = ChevronComboBox()
-        self.combo_scenario.setObjectName("HeroCombo")
-        self.combo_scenario.setMinimumHeight(31)
-        self.combo_scenario.currentTextChanged.connect(self._on_scenario_selected)
-        hero_layout.addWidget(self.combo_scenario)
-
         # Nút phụ dạng Pill Xanh Nhạt nằm trên nền Đỏ Đô (signature detail)
         self.btn_browse = QPushButton("Mở file JSON khác   ↘")
         self.btn_browse.setObjectName("SecondaryPillButton")
@@ -790,6 +824,12 @@ class NetworkFlowMainWindow(QMainWindow):
         self.btn_browse.setMinimumHeight(32)
         self.btn_browse.clicked.connect(self._browse_json_file)
         hero_layout.addWidget(self.btn_browse)
+
+        self.combo_scenario = ChevronComboBox()
+        self.combo_scenario.setObjectName("HeroCombo")
+        self.combo_scenario.setMinimumHeight(31)
+        self.combo_scenario.currentTextChanged.connect(self._on_scenario_selected)
+        hero_layout.addWidget(self.combo_scenario)
 
         self.lbl_graph_info = QLabel("Chưa nạp đồ thị.")
         self.lbl_graph_info.setObjectName("GraphInfoBox")
